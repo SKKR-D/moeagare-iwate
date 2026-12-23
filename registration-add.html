@@ -161,6 +161,7 @@ function doLookup() {
     if (data.status === 'ok') {
       msg.style.display = 'none';
       currentReg = data;
+      currentReg.email = email; // 保存時の本人確認に使う
       existingPlayers = JSON.parse(data.playersJson || '[]');
       showStep2();
     } else {
@@ -318,6 +319,8 @@ function doSubmitAdd() {
   var payload = {
     action: 'updatePlayers',
     sheetRow: currentReg.sheetRow,
+    teamName: currentReg.teamName,
+    email: currentReg.email,
     players: allPlayers
   };
 

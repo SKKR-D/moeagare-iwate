@@ -91,7 +91,7 @@ body{font-family:'Noto Sans JP',sans-serif;background:var(--gray);color:var(--te
     <p>岩手県中学生ソフトテニス連盟<br>管理者用ページです</p>
     <div class="pw-error" id="pwError">パスワードが違います</div>
     <input type="password" id="pwInput" placeholder="パスワードを入力" onkeydown="if(event.key==='Enter')checkPw()">
-    <button class="btn" onclick="checkPw()">ログイン</button>
+    <button class="btn" id="pwBtn" onclick="checkPw()">ログイン</button>
   </div>
 </div>
 
@@ -150,44 +150,91 @@ body{font-family:'Noto Sans JP',sans-serif;background:var(--gray);color:var(--te
 
 <script>
 var GAS_URL = 'https://script.google.com/macros/s/AKfycbwMaX6mOexotFkV6n5Y79QXO9IhDgBRvT4PHuCr9c9j435683_N7G8yKkQPcIi-wXtu/exec';
-var ADMIN_PW = 'iwatestc2030';
+var adminPw = ''; // 入力されたパスワード（この画面を開いている間だけ保持）
 var allRegistrations = [];
 var currentDetail = null;
 
-/* ========== PASSWORD ========== */
-function checkPw() {
-  var input = document.getElementById('pwInput').value;
-  if (input === ADMIN_PW) {
-    document.getElementById('pwScreen').style.display = 'none';
-    document.getElementById('adminContent').style.display = 'block';
-    loadData();
-  } else {
-    document.getElementById('pwError').style.display = 'block';
-    document.getElementById('pwInput').value = '';
-    document.getElementById('pwInput').focus();
-  }
-}
-
-/* ========== LOAD DATA ========== */
-function loadData() {
-  document.getElementById('regBody').innerHTML = '<tr><td colspan="11" class="loading">読み込み中...</td></tr>';
-
-  fetch(GAS_URL + '?action=getRegistrations', { redirect: 'follow' }).then(function(res) {
+/* ========== GASとの通信（パスワードは本文に入れて送り、GAS側で確認する） ========== */
+function adminApi(params) {
+  params.pw = adminPw;
+  return fetch(GAS_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'text/plain' },
+    body: JSON.stringify(params)
+  }).then(function(res) {
     return res.text();
   }).then(function(text) {
     var data;
     try {
       data = JSON.parse(text);
     } catch (e) {
-      throw new Error('JSONパースエラー: ' + text.substring(0, 100));
+      throw new Error('GASの応答を読み取れません: ' + text.substring(0, 100));
     }
-    allRegistrations = data.registrations || [];
-    renderTable();
-    renderSummary();
-  }).catch(function(err) {
-    console.error('loadData error:', err);
-    document.getElementById('regBody').innerHTML = '<tr><td colspan="11" class="loading">データの読み込みに失敗しました<br><span style="font-size:.7rem;color:#999">' + (err.message || err) + '</span></td></tr>';
+    if (data.status !== 'ok') {
+      var err = new Error(data.message || '不明なエラー');
+      err.code = data.code;
+      throw err;
+    }
+    return data;
   });
+}
+
+/* ========== PASSWORD ========== */
+var loginBusy = false;
+function checkPw() {
+  var input = document.getElementById('pwInput');
+  var btn = document.getElementById('pwBtn');
+  if (loginBusy || !input.value) return;
+  loginBusy = true;
+  adminPw = input.value;
+  btn.disabled = true;
+  btn.textContent = '確認中...';
+  document.getElementById('pwError').style.display = 'none';
+
+  adminApi({ action: 'getRegistrations' }).then(function(data) {
+    input.value = '';
+    document.getElementById('pwScreen').style.display = 'none';
+    document.getElementById('adminContent').style.display = 'block';
+    showRegistrations(data);
+  }).catch(function(err) {
+    showLogin(err.code === 'auth' ? err.message : '読み込みに失敗しました：' + err.message);
+  }).then(function() {
+    loginBusy = false;
+    btn.disabled = false;
+    btn.textContent = 'ログイン';
+  });
+}
+
+function showLogin(message) {
+  adminPw = '';
+  allRegistrations = [];
+  document.getElementById('regBody').innerHTML = '';
+  document.getElementById('summaryBar').innerHTML = '';
+  closeDetail();
+  document.getElementById('detailContent').innerHTML = '';
+  document.getElementById('adminContent').style.display = 'none';
+  document.getElementById('pwScreen').style.display = '';
+  document.getElementById('pwError').textContent = message;
+  document.getElementById('pwError').style.display = 'block';
+  document.getElementById('pwInput').value = '';
+  document.getElementById('pwInput').focus();
+}
+
+/* ========== LOAD DATA ========== */
+function loadData() {
+  document.getElementById('regBody').innerHTML = '<tr><td colspan="11" class="loading">読み込み中...</td></tr>';
+
+  adminApi({ action: 'getRegistrations' }).then(showRegistrations).catch(function(err) {
+    if (err.code === 'auth') { showLogin(err.message); return; }
+    console.error('loadData error:', err);
+    document.getElementById('regBody').innerHTML = '<tr><td colspan="11" class="loading">データの読み込みに失敗しました<br><span style="font-size:.7rem;color:#999">' + esc(String(err.message || err)) + '</span></td></tr>';
+  });
+}
+
+function showRegistrations(data) {
+  allRegistrations = data.registrations || [];
+  renderTable();
+  renderSummary();
 }
 
 /* ========== RENDER TABLE ========== */
@@ -282,9 +329,7 @@ function togglePaid(idx, checked) {
   statusEl.textContent = checked ? '入金確認メールを送信中...' : '更新中...';
   document.body.appendChild(statusEl);
 
-  fetch(GAS_URL + '?action=updateRegPaid&row=' + r.sheetRow + '&paid=' + (checked ? '1' : '0')).then(function(res) {
-    return res.json();
-  }).then(function(data) {
+  adminApi({ action: 'updateRegPaid', row: r.sheetRow, paid: checked ? '1' : '0' }).then(function(data) {
     renderTable();
     renderSummary();
     if (checked) {
@@ -295,8 +340,9 @@ function togglePaid(idx, checked) {
       statusEl.style.background = '#5F5E5A';
     }
     setTimeout(function() { statusEl.remove(); }, 3000);
-  }).catch(function() {
-    statusEl.textContent = '❌ 更新に失敗しました';
+  }).catch(function(err) {
+    if (err.code === 'auth') { statusEl.remove(); showLogin(err.message); return; }
+    statusEl.textContent = '❌ 更新に失敗しました：' + err.message;
     statusEl.style.background = '#A32D2D';
     setTimeout(function() { statusEl.remove(); }, 3000);
     r.paid = !checked;

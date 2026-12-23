@@ -100,7 +100,7 @@ table.list tr.received td{background:#f0f7f1}
     <h2>🔒 確認ページ ログイン</h2>
     <div class="err" id="loginErr">パスワードが違います。</div>
     <input type="password" id="pwInput" placeholder="パスワード" onkeydown="if(event.key==='Enter')doLogin()">
-    <button class="reload-btn" style="background:var(--green);width:100%;padding:12px;font-size:.9rem" onclick="doLogin()">ログイン</button>
+    <button class="reload-btn" style="background:var(--green);width:100%;padding:12px;font-size:.9rem" id="loginBtn" onclick="doLogin()">ログイン</button>
   </div>
 </div>
 
@@ -157,26 +157,87 @@ table.list tr.received td{background:#f0f7f1}
 
 <script>
 var GAS_URL = 'https://script.google.com/macros/s/AKfycbwMaX6mOexotFkV6n5Y79QXO9IhDgBRvT4PHuCr9c9j435683_N7G8yKkQPcIi-wXtu/exec';
-var PASSWORD = 'icgr2030';
+var adminPw = ''; // 入力されたパスワード（タブを閉じるまで保持）
 var TOURNAMENT = '第1回岩手県中学生クラブチーム・スポーツ少年団合同ソフトテニス交流大会';
 var allRows = [];
 
-/* ========== ログイン ========== */
-function doLogin() {
-  var pw = document.getElementById('pwInput').value;
-  if (pw === PASSWORD) {
-    try { sessionStorage.setItem('club_confirm_auth', '1'); } catch(e) {}
-    showList();
-  } else {
-    document.getElementById('loginErr').style.display = 'block';
-  }
+/* ========== GASとの通信（パスワードは本文に入れて送り、GAS側で確認する） ========== */
+function adminApi(params) {
+  params.pw = adminPw;
+  return fetch(GAS_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'text/plain' },
+    body: JSON.stringify(params)
+  }).then(function(res) {
+    return res.text();
+  }).then(function(text) {
+    var data;
+    try {
+      data = JSON.parse(text);
+    } catch (e) {
+      throw new Error('GASの応答を読み取れません: ' + text.substring(0, 100));
+    }
+    if (data.status !== 'ok') {
+      var err = new Error(data.message || '不明なエラー');
+      err.code = data.code;
+      throw err;
+    }
+    return data;
+  });
 }
 
-function showList() {
+/* ========== ログイン ========== */
+var PW_STORE = 'club_confirm_pw';
+var loginBusy = false;
+function doLogin() {
+  var input = document.getElementById('pwInput');
+  var btn = document.getElementById('loginBtn');
+  if (loginBusy || !input.value) return;
+  loginBusy = true;
+  adminPw = input.value;
+  btn.disabled = true;
+  btn.textContent = '確認中...';
+  document.getElementById('loginErr').style.display = 'none';
+
+  adminApi({ action: 'getClubList', tournament: TOURNAMENT }).then(function(data) {
+    try { sessionStorage.setItem(PW_STORE, adminPw); } catch(e) {}
+    input.value = '';
+    openListScreen();
+    showRows(data);
+  }).catch(function(err) {
+    showLogin(err.code === 'auth' ? err.message : '読み込みに失敗しました：' + err.message);
+  }).then(function() {
+    loginBusy = false;
+    btn.disabled = false;
+    btn.textContent = 'ログイン';
+  });
+}
+
+function showLogin(message) {
+  adminPw = '';
+  allRows = [];
+  try { sessionStorage.removeItem(PW_STORE); } catch(e) {}
+  document.getElementById('listBody').innerHTML = '';
+  document.getElementById('summaryBar').innerHTML = '';
+  document.getElementById('listScreen').style.display = 'none';
+  document.getElementById('reloadBtn').style.display = 'none';
+  document.getElementById('loginScreen').style.display = '';
+  document.getElementById('loginErr').textContent = message;
+  document.getElementById('loginErr').style.display = 'block';
+  document.getElementById('pwInput').value = '';
+  document.getElementById('pwInput').focus();
+}
+
+function openListScreen() {
   document.getElementById('loginScreen').style.display = 'none';
   document.getElementById('listScreen').style.display = '';
   document.getElementById('reloadBtn').style.display = '';
-  loadList();
+}
+
+function showRows(data) {
+  allRows = data.rows || [];
+  renderSummary();
+  renderTable();
 }
 
 /* ========== 一覧取得 ========== */
@@ -185,13 +246,8 @@ function loadList() {
   document.getElementById('listTable').style.display = 'none';
   document.getElementById('loadingMsg').textContent = '読み込み中...';
 
-  var url = GAS_URL + '?action=getClubList&tournament=' + encodeURIComponent(TOURNAMENT);
-  fetch(url).then(function(res){ return res.json(); })
-  .then(function(data){
-    allRows = data.rows || [];
-    renderSummary();
-    renderTable();
-  }).catch(function(err){
+  adminApi({ action: 'getClubList', tournament: TOURNAMENT }).then(showRows).catch(function(err){
+    if (err.code === 'auth') { showLogin(err.message); return; }
     document.getElementById('loadingMsg').textContent = '読み込みに失敗しました：' + err.message;
   });
 }
@@ -276,15 +332,13 @@ function esc(s){
 
 /* ========== チーム名クリック → PDF別ウィンドウ ========== */
 function openPdf(sheetRow) {
-  var url = GAS_URL + '?action=getClubRosterPdf&row=' + sheetRow;
   // GASがPDFのdataURLを返すため、いったん新規ウィンドウを開いてから流し込む
   var win = window.open('', '_blank');
   if (win) {
     win.document.write('<!DOCTYPE html><html><head><meta charset="UTF-8"><title>名簿PDF</title></head><body style="margin:0;font-family:sans-serif;display:flex;align-items:center;justify-content:center;height:100vh;color:#666">PDFを生成しています...</body></html>');
   }
-  fetch(url).then(function(res){ return res.json(); })
-  .then(function(data){
-    if (data.status === 'ok' && data.pdfBase64) {
+  adminApi({ action: 'getClubRosterPdf', row: sheetRow }).then(function(data){
+    if (data.pdfBase64) {
       var byteChars = atob(data.pdfBase64);
       var byteNums = new Array(byteChars.length);
       for (var i=0;i<byteChars.length;i++){ byteNums[i] = byteChars.charCodeAt(i); }
@@ -300,6 +354,7 @@ function openPdf(sheetRow) {
       else alert('PDF生成に失敗しました');
     }
   }).catch(function(err){
+    if (err.code === 'auth') { if (win) win.close(); showLogin(err.message); return; }
     if (win) win.document.body.textContent = 'PDF生成に失敗しました：' + err.message;
     else alert('PDF生成に失敗しました：' + err.message);
   });
@@ -315,12 +370,7 @@ function onCheck(sheetRow, checkbox) {
   overlayMsg.textContent = checked ? '受付処理中（領収書を送信します）...' : '受付を解除しています...';
   overlay.classList.add('active');
 
-  var url = GAS_URL + '?action=updateClubReceived'
-    + '&row=' + sheetRow
-    + '&received=' + (checked ? '1' : '0');
-
-  fetch(url).then(function(res){ return res.json(); })
-  .then(function(data){
+  adminApi({ action: 'updateClubReceived', row: sheetRow, received: checked ? '1' : '0' }).then(function(data){
     overlay.classList.remove('active');
     checkbox.disabled = false;
     var msg = document.getElementById('statusMsg');
@@ -355,16 +405,18 @@ function onCheck(sheetRow, checkbox) {
     overlay.classList.remove('active');
     checkbox.disabled = false;
     checkbox.checked = !checked;
+    if (err.code === 'auth') { showLogin(err.message); return; }
     var msg = document.getElementById('statusMsg');
     msg.className = 'status-msg error';
-    msg.textContent = '通信に失敗しました：' + err.message;
+    msg.textContent = '処理に失敗しました：' + err.message;
   });
 }
 
 /* ========== INIT ========== */
 (function init(){
   try {
-    if (sessionStorage.getItem('club_confirm_auth') === '1') { showList(); return; }
+    adminPw = sessionStorage.getItem(PW_STORE) || '';
+    if (adminPw) { openListScreen(); loadList(); return; }
   } catch(e) {}
   document.getElementById('pwInput').focus();
 })();
